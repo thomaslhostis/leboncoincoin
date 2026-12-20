@@ -1,0 +1,2 @@
+- Run tests with `npm test` in `chrome-extension`.
+- Generate the icons once with `python3 generate-icons.py` in `chrome-extension`.
