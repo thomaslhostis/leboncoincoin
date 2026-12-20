@@ -128,6 +128,47 @@ function loadIframeReader(env) {
   return { calls };
 }
 
+/**
+ * Charge offscreen.js. Chaque iframe ajoutée au document émet le message suivant de
+ * `iframeResults`, comme le ferait iframe-reader.js. `request` simule background.js.
+ */
+function loadOffscreen({ iframeResults = [], fetch } = {}) {
+  const listeners = new Set();
+  const calls = { iframesLoaded: 0 };
+  const emit = (msg, reply = () => {}) => {
+    for (const listener of [...listeners]) listener(msg, null, reply);
+  };
+  const sandbox = {
+    chrome: {
+      runtime: {
+        onMessage: {
+          addListener: (listener) => { listeners.add(listener); },
+          removeListener: (listener) => { listeners.delete(listener); },
+        },
+      },
+    },
+    document: {
+      createElement: () => ({ style: {}, addEventListener() {}, remove() {} }),
+      body: {
+        appendChild: () => {
+          const result = iframeResults[calls.iframesLoaded];
+          calls.iframesLoaded += 1;
+          setTimeout(() => emit({ type: 'LBC_IFRAME_RESULT', ...result }), 0);
+        },
+      },
+    },
+    fetch: fetch || (async () => ({ ok: false, status: 403 })),
+    console: { log() {}, warn() {} },
+    setTimeout,
+    clearTimeout,
+  };
+  vm.createContext(sandbox);
+  const code = fs.readFileSync(path.join(EXT_DIR, 'offscreen.js'), 'utf8');
+  vm.runInContext(code, sandbox, { filename: 'offscreen.js' });
+  const request = (msg) => new Promise((resolve) => { emit(msg, resolve); });
+  return { request, calls };
+}
+
 /** Faux document : __NEXT_DATA__ présent (objet ou chaîne) si `nextData` fourni. */
 function fakeDoc({ nextData } = {}) {
   return {
@@ -147,4 +188,4 @@ function fakeWindow(isTop) {
   return { self: {}, top: {} };
 }
 
-module.exports = { makeChrome, loadBackground, loadIframeReader, fakeDoc, fakeWindow, delay };
+module.exports = { makeChrome, loadBackground, loadIframeReader, loadOffscreen, fakeDoc, fakeWindow, delay };
