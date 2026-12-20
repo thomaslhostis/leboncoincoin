@@ -141,6 +141,42 @@ test('fetchLeboncoinAds : aucune fenêtre → nouvelle fenêtre non focalisée, 
   assert.equal(calls.tabsCreated.length, 0);
 });
 
+test('après un captcha dans un onglet, la vérification suivante ouvre un nouvel onglet et lit les annonces', async () => {
+  const pageResults = [{ __challenge: true }, [{ id: '7' }]];
+  const mock = makeChrome({
+    windows: [{ id: 1, focused: true, state: 'normal' }],
+    sendMessage: scenario({
+      FETCH_LBC: { ok: false, error: 'HTTP 403' },
+      RENEW_VIA_IFRAME: { ok: false, error: 'iframe inopérante (pas de content-script) ; re-fetch: HTTP 403' },
+    }),
+    executeScript: () => [{ result: pageResults.shift() }],
+  });
+  const { ctx, calls } = loadBackground({ mock });
+
+  await assert.rejects(() => ctx.fetchLeboncoinAds(URL1), (e) => e.captcha === true);
+  const ads = await ctx.fetchLeboncoinAds(URL1);
+
+  assert.deepEqual(ads, [{ id: '7' }]);
+  assert.equal(calls.tabsCreated.length, 2);
+});
+
+test('l’erreur affichée sous une alerte dit aussi pourquoi la lecture directe a échoué', async () => {
+  const mock = makeChrome({
+    store: monitorsStore(),
+    sendMessage: scenario({
+      FETCH_LBC: { ok: false, error: 'HTTP 403' },
+      RENEW_VIA_IFRAME: { ok: false, error: 'challenge détecté dans l’iframe', captcha: true },
+    }),
+  });
+  const { ctx, store } = loadBackground({ mock });
+
+  await ctx.checkPage('m1');
+
+  const [monitor] = store.monitors;
+  assert.equal(monitor.lastError, 'challenge détecté dans l’iframe (lecture directe : HTTP 403)');
+  assert.equal(monitor.captchaNotified, true);
+});
+
 // ── checkPage : notifications, son, icône ───────────────────────────────────────
 
 test('checkPage : première vérif → notif "Surveillance activée", sans son ni icône warning', async () => {

@@ -40,7 +40,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
 let iframeQueue = Promise.resolve();
 
 function renewViaIframe(url) {
-  return (iframeQueue = iframeQueue.then(() => doRenewViaIframe(url)));
+  const renewal = iframeQueue.then(() => doRenewViaIframe(url));
+  // La file ignore l'échec, que seul l'appelant reçoit : sinon un captcha ferait
+  // échouer tous les renouvellements suivants sans même recharger la page.
+  iframeQueue = renewal.catch(() => {});
+  return renewal;
 }
 
 async function doRenewViaIframe(url) {

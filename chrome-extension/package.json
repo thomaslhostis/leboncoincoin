@@ -1,6 +1,6 @@
 {
   "name": "leboncoincoin-extension",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "private": true,
   "description": "Tests automatisés de l'extension Leboncoincoin (runner Node intégré, sans dépendance).",
   "scripts": {

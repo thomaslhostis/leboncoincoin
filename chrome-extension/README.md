@@ -40,6 +40,8 @@ Reçois une notification dès qu'une nouvelle annonce apparaît sur n'importe qu
   globale pour toutes les surveillances). Les erreurs réseau restent silencieuses.
 - L'avertissement disparaît dès que leboncoin redevient accessible (vérification
   réussie, ou détection d'un onglet leboncoin valide).
+- Le message d'erreur affiché sous une alerte se termine par la raison de l'échec de la
+  **lecture directe**, la première étape, par exemple `(lecture directe : HTTP 403)`.
 
 ## Tests
 
@@ -51,7 +53,8 @@ node --test        # ou : npm test
 
 Ils couvrent l'escalade `fetch → iframe → rendu`, la détection de captcha sans
 onglet, la garde réseau, la notification unique, le son limité aux nouvelles
-annonces, et la logique de l'icône d'avertissement.
+annonces, la logique de l'icône d'avertissement, et la reprise des vérifications
+après un captcha.
 
 ## Structure
 

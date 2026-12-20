@@ -438,6 +438,8 @@ async function ensureOffscreenDocument() {
 }
 
 async function fetchLeboncoinAds(url) {
+  let directReadError;
+
   // ── 1. Voie rapide : fetch offscreen (cookie Cloudflare encore valide) ────
   try {
     const data = await fetchViaOffscreen(url);
@@ -450,6 +452,7 @@ async function fetchLeboncoinAds(url) {
       console.warn(`[LBC] problème réseau (${e.message}) → aucune escalade`);
       throw e;
     }
+    directReadError = e;
     console.warn(`[LBC] fetch offscreen échoué (${e.message}) → renouvellement cookie via iframe`);
   }
 
@@ -462,7 +465,7 @@ async function fetchLeboncoinAds(url) {
     // Captcha confirmé par le content-script DANS l'iframe → notif sans ouvrir d'onglet.
     if (e.captcha) {
       console.log('[LBC] 🔐 captcha détecté via iframe (sans onglet)');
-      throw e;
+      throw withDirectReadError(e, directReadError);
     }
     if (isNetworkError(e)) {
       console.warn(`[LBC] problème réseau (${e.message}) → aucune escalade`);
@@ -473,9 +476,19 @@ async function fetchLeboncoinAds(url) {
 
   // ── 3. Rendu réel (onglet/fenêtre) : lève une erreur taguée {captcha:true}
   //      UNIQUEMENT si une page de challenge est positivement détectée. ──────
-  const data = await fetchLeboncoinAdsViaTab(url);
-  console.log('[LBC] ✓ rendu réel');
-  return data;
+  try {
+    const data = await fetchLeboncoinAdsViaTab(url);
+    console.log('[LBC] ✓ rendu réel');
+    return data;
+  } catch (e) {
+    throw withDirectReadError(e, directReadError);
+  }
+}
+
+/** Ajoute à l'erreur finale, affichée dans le popup, la raison de l'échec de la lecture directe. */
+function withDirectReadError(error, directReadError) {
+  error.message = `${error.message} (lecture directe : ${directReadError.message})`;
+  return error;
 }
 
 /** Le message/état évoque-t-il une coupure réseau plutôt qu'un blocage Cloudflare ? */
@@ -563,8 +576,11 @@ async function disableIframeHeaderStripping() {
 let checkerQueue = Promise.resolve();
 
 async function fetchLeboncoinAdsViaTab(url) {
-  const result = await (checkerQueue = checkerQueue.then(() => runInCheckerContext(url)));
-  return result;
+  const check = checkerQueue.then(() => runInCheckerContext(url));
+  // La file ignore l'échec, que seul l'appelant reçoit : sinon un captcha ferait
+  // échouer toutes les vérifications suivantes sans même ouvrir d'onglet.
+  checkerQueue = check.catch(() => {});
+  return check;
 }
 
 /** Choisit une fenêtre « normale » existante (focalisée et non minimisée en priorité). */
