@@ -15,7 +15,7 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 function makeChrome(opts = {}) {
   const store = Object.assign({}, opts.store || {});
   const calls = {
-    sendMessage: [], notifications: [], setIcon: [], badgeText: [], badgeColor: [],
+    sendMessage: [], notifications: [], notificationsCleared: [], setIcon: [], badgeText: [], badgeColor: [],
     tabsCreated: [], tabsRemoved: [], windowsCreated: [], executeScript: [], alarms: [],
   };
   const sendMessageImpl = opts.sendMessage || (async () => ({}));
@@ -42,7 +42,10 @@ function makeChrome(opts = {}) {
     notifications: {
       onClicked: listener(),
       create: (id, o) => { calls.notifications.push(Object.assign({ id }, o)); },
-      clear: () => {},
+      clear: (id) => { calls.notificationsCleared.push(id); },
+      getAll: async () => Object.fromEntries(
+        calls.notifications.filter((n) => !calls.notificationsCleared.includes(n.id)).map((n) => [n.id, true]),
+      ),
     },
     storage: {
       local: {
@@ -106,6 +109,7 @@ function loadBackground(env = {}) {
     createImageBitmap: env.createImageBitmap || (async () => { throw new Error('createImageBitmap indisponible'); }),
     OffscreenCanvas: env.OffscreenCanvas,
     document: env.document,
+    performance: { getEntriesByType: () => [{ responseStatus: env.pageStatus ?? 200 }] },
   };
   vm.createContext(sandbox);
   const code = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
@@ -169,8 +173,11 @@ function loadOffscreen({ iframeResults = [], fetch } = {}) {
   return { request, calls };
 }
 
-/** Faux document : __NEXT_DATA__ présent (objet ou chaîne) si `nextData` fourni. */
-function fakeDoc({ nextData } = {}) {
+/**
+ * Faux document : __NEXT_DATA__ présent (objet ou chaîne) si `nextData` fourni, script
+ * d'un fournisseur de captcha présent si `challengeScript`.
+ */
+function fakeDoc({ nextData, challengeScript = false } = {}) {
   return {
     title: '',
     body: { innerText: '' },
@@ -179,6 +186,7 @@ function fakeDoc({ nextData } = {}) {
       (id === '__NEXT_DATA__' && nextData !== undefined)
         ? { textContent: typeof nextData === 'string' ? nextData : JSON.stringify(nextData) }
         : null,
+    querySelector: () => (challengeScript ? {} : null),
   };
 }
 

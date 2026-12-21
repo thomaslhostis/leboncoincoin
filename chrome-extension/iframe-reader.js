@@ -34,8 +34,8 @@
   };
 
   if (!el) {
-    // Page chargée dans l'iframe mais sans __NEXT_DATA__ = page de challenge/captcha
-    // (Cloudflare, DataDome…). On le signale explicitement (challenge:true).
+    // Page chargée dans l'iframe mais sans __NEXT_DATA__ = sans doute un blocage
+    // (DataDome, Cloudflare…). Simple soupçon : background.js le vérifie dans un onglet.
     send({ ok: false, challenge: true, error: 'pas de __NEXT_DATA__ (page de challenge/captcha)' });
     return;
   }

@@ -37,7 +37,13 @@ Reçois une notification dès qu'une nouvelle annonce apparaît sur n'importe qu
 - Quand leboncoin est **injoignable pour n'importe quelle raison** (captcha, réseau,
   erreur serveur), un **triangle d'avertissement** se superpose à l'icône de l'extension.
 - Une **notification** n'est envoyée que pour un **captcha** à résoudre (une seule,
-  globale pour toutes les surveillances). Les erreurs réseau restent silencieuses.
+  globale pour toutes les surveillances). Les erreurs réseau et les pages d'erreur de
+  leboncoin restent silencieuses.
+- Un blocage dans l'iframe invisible ne suffit pas : le captcha est **confirmé dans un
+  onglet d'arrière-plan**, où la page de blocage doit rester en place une dizaine de
+  secondes. Une fois confirmé, aucun onglet n'est rouvert tant qu'il n'est pas résolu
+  (ou que le navigateur n'a pas redémarré).
+- La notification se retire d'elle-même quand leboncoin redevient accessible.
 - L'avertissement disparaît dès que leboncoin redevient accessible (vérification
   réussie, ou détection d'un onglet leboncoin valide).
 - Le message d'erreur affiché sous une alerte se termine par la raison de l'échec de la
@@ -51,10 +57,18 @@ Tests automatisés via le runner intégré de Node (aucune dépendance) :
 node --test        # ou : npm test
 ```
 
-Ils couvrent l'escalade `fetch → iframe → rendu`, la détection de captcha sans
+Ils couvrent l'escalade `fetch → iframe → rendu`, la confirmation du captcha dans un
 onglet, la garde réseau, la notification unique, le son limité aux nouvelles
 annonces, la logique de l'icône d'avertissement, et la reprise des vérifications
 après un captcha.
+
+La recette automatique charge la vraie extension dans Chromium, face à un faux leboncoin
+local (aucune requête ne sort de la machine). Elle demande `openssl` et le Chromium de
+Playwright (`npx playwright install chromium`), ou un autre désigné par `CHROMIUM_PATH` :
+
+```bash
+npm run test:e2e
+```
 
 ## Structure
 
@@ -63,6 +77,8 @@ chrome-extension/
 ├── manifest.json       # Manifest V3
 ├── background.js       # Service worker : alarmes, fetch, notifications
 ├── popup.html/js/css   # Interface utilisateur
+├── test/               # Tests unitaires (Node)
+├── e2e/                # Recette automatique dans Chromium
 ├── generate-icons.py   # Générateur d'icônes (stdlib Python uniquement)
 └── icons/              # Icônes générées (16, 32, 48, 128 px)
 ```
