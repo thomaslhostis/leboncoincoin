@@ -2,6 +2,8 @@ const KEY_MONITORS = 'monitors';
 const KEY_SNAPSHOTS = 'snapshots';
 const KEY_NOTIF = 'notif_urls'; // maps notifId → URL to open on click
 const KEY_CAPTCHA_NOTIF = 'captcha_global_notified'; // notif captcha unique (globale)
+const CAPTCHA_NOTIF_ID = 'captcha'; // tient lieu d'id de surveillance pour la notif captcha
+const CHALLENGE_PROBES = 10; // lectures d'une page de blocage, à 1 s d'écart, avant de conclure à un captcha
 const MAX_SEEN_IDS = 1000; // borne mémoire des ids d'annonces déjà notifiés par surveillance
 
 // ── Lifecycle ─────────────────────────────────────────────────────────────────
@@ -15,6 +17,12 @@ chrome.alarms.onAlarm.addListener((alarm) => checkPage(alarm.name));
 
 async function recreateAlarms() {
   const { monitors = [] } = await chrome.storage.local.get(KEY_MONITORS);
+  // Un captcha constaté avant l'arrêt du navigateur ou la mise à jour est à reconfirmer.
+  if (monitors.some((m) => m.captchaNotified)) {
+    await chrome.storage.local.set({
+      [KEY_MONITORS]: monitors.map((m) => ({ ...m, captchaNotified: false })),
+    });
+  }
   await chrome.alarms.clearAll();
   for (const m of monitors) {
     if (m.enabled !== false) {
@@ -146,7 +154,8 @@ async function checkPage(monitorId) {
   let patch;
 
   try {
-    const ads = await fetchLeboncoinAds(monitor.url);
+    const captchaConfirmed = monitors.some((m) => m.enabled !== false && m.captchaNotified);
+    const ads = await fetchLeboncoinAds(monitor.url, { captchaConfirmed });
 
     const { [KEY_SNAPSHOTS]: snapshots = {} } = await chrome.storage.local.get(KEY_SNAPSHOTS);
     const prev = snapshots[monitorId];
@@ -271,7 +280,7 @@ async function refreshCaptchaState() {
   // La notification, elle, reste réservée au seul cas captcha (et globale/unique).
   if (anyBlocked && !alreadyNotified) {
     await sendNotification(
-      'captcha',
+      CAPTCHA_NOTIF_ID,
       '⚠️ Leboncoincoin',
       'Veuillez ouvrir leboncoin.fr et résoudre le captcha',
       blocked[0].url ?? 'https://www.leboncoin.fr',
@@ -279,7 +288,15 @@ async function refreshCaptchaState() {
     await chrome.storage.local.set({ [KEY_CAPTCHA_NOTIF]: true });
   } else if (!anyBlocked && alreadyNotified) {
     await chrome.storage.local.set({ [KEY_CAPTCHA_NOTIF]: false });
+    await withdrawCaptchaNotifications();
   }
+}
+
+/** Retire la notification restée affichée : elle réclamerait un captcha déjà passé. */
+async function withdrawCaptchaNotifications() {
+  const shown = await chrome.notifications.getAll();
+  const captchaNotifIds = Object.keys(shown).filter((id) => id.startsWith(`notif-${CAPTCHA_NOTIF_ID}-`));
+  for (const notifId of captchaNotifIds) await chrome.notifications.clear(notifId);
 }
 
 // Efface l'avertissement quelques secondes après que leboncoin redevient
@@ -417,6 +434,8 @@ function fillVerticalCapsule(ctx, cx, top, bottom, width) {
 //     <iframe> invisible (toujours pas de fenêtre). Le JS de challenge Cloudflare
 //     s'y exécute et renouvelle le cookie, puis on relit via fetch(). Expérimental :
 //     Cloudflare peut refuser d'émettre la clearance dans un contexte framé.
+//     Un blocage dans l'iframe ne prouve pas un captcha : leboncoin peut la bloquer
+//     et s'afficher normalement dans un onglet. Seul le rendu réel le confirme.
 //  3. rendu réel : filet de sécurité. Onglet d'arrière-plan dans une fenêtre
 //     déjà ouverte (sinon une nouvelle fenêtre, non minimisée et sans focus) ;
 //     la navigation renouvelle le cookie / lit la page / détecte le captcha,
@@ -437,7 +456,11 @@ async function ensureOffscreenDocument() {
   });
 }
 
-async function fetchLeboncoinAds(url) {
+/**
+ * `captchaConfirmed` : un onglet a déjà montré le captcha et l'utilisateur est prévenu.
+ * Tant qu'il ne l'a pas résolu, on ne rouvre pas d'onglet à chaque vérification.
+ */
+async function fetchLeboncoinAds(url, { captchaConfirmed = false } = {}) {
   let directReadError;
 
   // ── 1. Voie rapide : fetch offscreen (cookie Cloudflare encore valide) ────
@@ -462,9 +485,8 @@ async function fetchLeboncoinAds(url) {
     console.log('[LBC] ✓ renouvellement iframe offscreen (sans fenêtre)');
     return data;
   } catch (e) {
-    // Captcha confirmé par le content-script DANS l'iframe → notif sans ouvrir d'onglet.
-    if (e.captcha) {
-      console.log('[LBC] 🔐 captcha détecté via iframe (sans onglet)');
+    if (e.captcha && captchaConfirmed) {
+      console.log('[LBC] 🔐 captcha toujours en attente (sans onglet)');
       throw withDirectReadError(e, directReadError);
     }
     if (isNetworkError(e)) {
@@ -524,7 +546,18 @@ async function fetchViaOffscreen(url) {
   throw lastError ?? new Error('fetch offscreen échoué');
 }
 
-async function renewViaIframeAndFetch(url) {
+// File d'attente : la règle qui autorise l'iframe est commune à toutes les vérifications.
+// Lancées ensemble, la première terminée la retirerait pendant que les autres chargent ;
+// leur iframe serait refusée et chacune ouvrirait un onglet pour rien.
+let renewalQueue = Promise.resolve();
+
+function renewViaIframeAndFetch(url) {
+  const renewal = renewalQueue.then(() => runIframeRenewal(url));
+  renewalQueue = renewal.catch(() => {}); // l'échec ne concerne que l'appelant
+  return renewal;
+}
+
+async function runIframeRenewal(url) {
   await enableIframeHeaderStripping();
   try {
     await ensureOffscreenDocument();
@@ -620,20 +653,9 @@ async function runInCheckerContext(url) {
       timedOut = true;
     }
 
-    let injected = false;
-    let data = null;
-    try {
-      const [result] = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: extractLeboncoinDataFromPage,
-      });
-      injected = true;
-      data = result?.result ?? null;
-    } catch (_) { /* page non injectable (erreur réseau, about:blank) → injected=false */ }
-
-    if (injected && Array.isArray(data)) return data;
-    // Page de challenge Cloudflare positivement détectée → captcha à résoudre.
-    if (injected && data && data.__challenge) {
+    const page = await readSettledPage(tabId);
+    if (Array.isArray(page)) return page;
+    if (page?.__challenge) {
       throw Object.assign(new Error('Captcha leboncoin requis'), { captcha: true });
     }
     // Sinon (injection impossible, page d'erreur, timeout) → transitoire, pas un captcha.
@@ -641,6 +663,36 @@ async function runInCheckerContext(url) {
     throw new Error('Impossible de lire les données leboncoin (page inattendue ?)');
   } finally {
     chrome.tabs.remove(tabId).catch(() => {});
+  }
+}
+
+/**
+ * Lit la page en laissant à une vérification silencieuse le temps de se terminer : la
+ * page de blocage se recharge alors d'elle-même sur les résultats. Celle qui reste en
+ * place attend une action de l'utilisateur, c'est un captcha.
+ */
+async function readSettledPage(tabId) {
+  let challengeSeen = false;
+  let page = null;
+  for (let probe = 1; probe <= CHALLENGE_PROBES; probe += 1) {
+    page = await readPage(tabId);
+    challengeSeen ||= Boolean(page?.__challenge);
+    if (Array.isArray(page) || !challengeSeen) return page;
+    if (probe < CHALLENGE_PROBES) await new Promise((r) => setTimeout(r, 1000));
+  }
+  return page;
+}
+
+/** Résultat de extractLeboncoinDataFromPage, ou null si la page n'est pas injectable. */
+async function readPage(tabId) {
+  try {
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: extractLeboncoinDataFromPage,
+    });
+    return injection?.result ?? null;
+  } catch (_) {
+    return null; // erreur réseau, about:blank, page en cours de rechargement
   }
 }
 
@@ -658,7 +710,8 @@ async function waitForTabComplete(tabId, timeoutMs) {
 
 /**
  * Fonction injectée dans l'onglet leboncoin (fallback uniquement).
- * Lit __NEXT_DATA__ et retourne le tableau des annonces normalisées.
+ * Lit __NEXT_DATA__ et retourne le tableau des annonces normalisées, { __challenge: true }
+ * sur une page de blocage, ou null sur toute autre page (erreur du site, format inconnu).
  * IMPORTANT : cette fonction s'exécute dans le contexte de la page,
  * pas dans celui de l'extension — pas d'accès aux API chrome ici.
  */
@@ -676,12 +729,16 @@ function extractLeboncoinDataFromPage() {
           price: ad.price?.[0] ?? null,
         }));
       }
-    } catch (_) { /* données illisibles → traité comme un challenge ci-dessous */ }
+    } catch (_) { /* données illisibles → page inattendue */ }
+    return null; // vraie page leboncoin, donc pas un captcha
   }
 
-  // Page leboncoin chargée (injectable) mais SANS __NEXT_DATA__ exploitable : la
-  // vraie page de recherche en contient toujours, et les coupures réseau sont déjà
-  // filtrées en amont (isNetworkError). C'est donc une page de blocage/captcha,
-  // quel que soit le fournisseur (Cloudflare, DataDome…).
-  return { __challenge: true };
+  // Page de blocage : reconnue à son statut HTTP (403 chez DataDome) ou aux scripts du
+  // fournisseur (DataDome, Cloudflare).
+  const [navigation] = performance.getEntriesByType('navigation');
+  const blockedStatus = [403, 429].includes(navigation?.responseStatus);
+  const challengeScript = document.querySelector(
+    '[src*="captcha-delivery.com"], [src*="challenges.cloudflare.com"], [src*="/cdn-cgi/challenge-platform/"]',
+  );
+  return blockedStatus || challengeScript ? { __challenge: true } : null;
 }

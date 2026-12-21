@@ -15,6 +15,13 @@ function scenario(map) {
   };
 }
 
+/** Lecture directe et iframe bloquées : seul un onglet peut trancher. */
+const BLOCKED_IN_BACKGROUND = {
+  FETCH_LBC: { ok: false, error: 'HTTP 403' },
+  RENEW_VIA_IFRAME: { ok: false, error: 'challenge détecté dans l’iframe', captcha: true },
+};
+const CAPTCHA_PAGE = () => [{ result: { __challenge: true } }];
+
 function monitorsStore(extra = {}) {
   return Object.assign(
     { monitors: [{ id: 'm1', name: 'Hellfest', url: URL1, enabled: true, frequency: 5 }] },
@@ -58,10 +65,24 @@ test('extractLeboncoinDataFromPage : zéro résultat → tableau vide (pas un ch
   assert.deepEqual(ctx.extractLeboncoinDataFromPage(), []);
 });
 
-test('extractLeboncoinDataFromPage : pas de __NEXT_DATA__ → challenge', () => {
-  const { ctx } = loadBackground();
-  ctx.document = fakeDoc({});
+test('une page refusée (HTTP 403) est une page de blocage', () => {
+  const { ctx } = loadBackground({ pageStatus: 403, document: fakeDoc({}) });
   assert.deepEqual(ctx.extractLeboncoinDataFromPage(), { __challenge: true });
+});
+
+test('une page qui charge le script d’un fournisseur de captcha est une page de blocage', () => {
+  const { ctx } = loadBackground({ document: fakeDoc({ challengeScript: true }) });
+  assert.deepEqual(ctx.extractLeboncoinDataFromPage(), { __challenge: true });
+});
+
+test('une page d’erreur de leboncoin n’est pas une page de blocage', () => {
+  const { ctx } = loadBackground({ pageStatus: 500, document: fakeDoc({}) });
+  assert.equal(ctx.extractLeboncoinDataFromPage(), null);
+});
+
+test('une vraie page leboncoin sans liste d’annonces n’est pas une page de blocage', () => {
+  const { ctx } = loadBackground({ document: fakeDoc({ nextData: { props: {} }, challengeScript: true }) });
+  assert.equal(ctx.extractLeboncoinDataFromPage(), null);
 });
 
 // ── fetchLeboncoinAds : escalade ────────────────────────────────────────────────
@@ -85,15 +106,38 @@ test('fetchLeboncoinAds : erreur réseau → aucune escalade (ni iframe ni ongle
   assert.equal(calls.windowsCreated.length, 0, 'pas de fenêtre');
 });
 
-test('fetchLeboncoinAds : captcha détecté dans l’iframe → erreur captcha, sans onglet', async () => {
-  const mock = makeChrome({ sendMessage: scenario({
-    FETCH_LBC: { ok: false, error: 'HTTP 403 — cookie Cloudflare expiré' },
-    RENEW_VIA_IFRAME: { ok: false, error: 'challenge détecté dans l’iframe', captcha: true },
-  }) });
+test('un blocage dans l’iframe se vérifie dans un onglet avant de conclure à un captcha', async () => {
+  const mock = makeChrome({
+    windows: [{ id: 1, focused: true, state: 'normal' }],
+    sendMessage: scenario(BLOCKED_IN_BACKGROUND),
+    executeScript: () => [{ result: [{ id: '7' }] }],
+  });
   const { ctx, calls } = loadBackground({ mock });
-  await assert.rejects(() => ctx.fetchLeboncoinAds(URL1), (e) => e.captcha === true);
-  assert.equal(calls.tabsCreated.length, 0, 'aucun onglet');
-  assert.equal(calls.windowsCreated.length, 0, 'aucune fenêtre');
+  assert.deepEqual(await ctx.fetchLeboncoinAds(URL1), [{ id: '7' }]);
+  assert.equal(calls.tabsCreated.length, 1);
+  assert.equal(calls.tabsRemoved.length, 1);
+});
+
+test('un captcha déjà confirmé ne rouvre pas d’onglet à chaque vérification', async () => {
+  const mock = makeChrome({ sendMessage: scenario(BLOCKED_IN_BACKGROUND) });
+  const { ctx, calls } = loadBackground({ mock });
+  await assert.rejects(
+    () => ctx.fetchLeboncoinAds(URL1, { captchaConfirmed: true }),
+    (e) => e.captcha === true,
+  );
+  assert.equal(calls.tabsCreated.length, 0);
+  assert.equal(calls.windowsCreated.length, 0);
+});
+
+test('une page de blocage qui se recharge sur les résultats n’est pas un captcha', async () => {
+  const pages = [() => ({ __challenge: true }), () => { throw new Error('Frame removed'); }, () => [{ id: '7' }]];
+  const mock = makeChrome({
+    windows: [{ id: 1, focused: true, state: 'normal' }],
+    sendMessage: scenario(BLOCKED_IN_BACKGROUND),
+    executeScript: () => [{ result: pages.shift()() }],
+  });
+  const { ctx } = loadBackground({ mock });
+  assert.deepEqual(await ctx.fetchLeboncoinAds(URL1), [{ id: '7' }]);
 });
 
 test('fetchLeboncoinAds : iframe renouvelle le cookie → succès sans onglet', async () => {
@@ -105,6 +149,28 @@ test('fetchLeboncoinAds : iframe renouvelle le cookie → succès sans onglet', 
   const data = await ctx.fetchLeboncoinAds(URL1);
   assert.deepEqual(data, [{ id: '9' }]);
   assert.equal(calls.tabsCreated.length, 0);
+});
+
+test('une vérification qui se termine ne prive pas les autres de la lecture dans l’iframe', async () => {
+  let framingAllowed = false;
+  const mock = makeChrome({
+    store: monitorsStore(),
+    updateSessionRules: async ({ addRules = [] }) => { framingAllowed = addRules.length > 0; },
+    sendMessage: scenario({
+      FETCH_LBC: { ok: false, error: 'HTTP 403' },
+      RENEW_VIA_IFRAME: async ({ url }) => {
+        await delay(url === URL1 ? 1 : 20); // la seconde charge encore quand la première a fini
+        return framingAllowed ? { ok: true, data: [{ id: url }] } : { ok: false, error: 'iframe refusée' };
+      },
+    }),
+  });
+  const { ctx, calls } = loadBackground({ mock });
+
+  const ads = await Promise.all([URL1, `${URL1}+velo`].map((url) => ctx.fetchLeboncoinAds(url)));
+
+  assert.deepEqual(ads, [[{ id: URL1 }], [{ id: `${URL1}+velo` }]]);
+  assert.equal(calls.tabsCreated.length, 0);
+  assert.equal(framingAllowed, false, 'protection anti-iframe rétablie à la fin');
 });
 
 test('fetchLeboncoinAds : filet onglet (fenêtre existante) + captcha détecté au rendu', async () => {
@@ -142,18 +208,19 @@ test('fetchLeboncoinAds : aucune fenêtre → nouvelle fenêtre non focalisée, 
 });
 
 test('après un captcha dans un onglet, la vérification suivante ouvre un nouvel onglet et lit les annonces', async () => {
-  const pageResults = [{ __challenge: true }, [{ id: '7' }]];
+  let page = { __challenge: true };
   const mock = makeChrome({
     windows: [{ id: 1, focused: true, state: 'normal' }],
     sendMessage: scenario({
       FETCH_LBC: { ok: false, error: 'HTTP 403' },
       RENEW_VIA_IFRAME: { ok: false, error: 'iframe inopérante (pas de content-script) ; re-fetch: HTTP 403' },
     }),
-    executeScript: () => [{ result: pageResults.shift() }],
+    executeScript: () => [{ result: page }],
   });
   const { ctx, calls } = loadBackground({ mock });
 
   await assert.rejects(() => ctx.fetchLeboncoinAds(URL1), (e) => e.captcha === true);
+  page = [{ id: '7' }];
   const ads = await ctx.fetchLeboncoinAds(URL1);
 
   assert.deepEqual(ads, [{ id: '7' }]);
@@ -163,17 +230,15 @@ test('après un captcha dans un onglet, la vérification suivante ouvre un nouve
 test('l’erreur affichée sous une alerte dit aussi pourquoi la lecture directe a échoué', async () => {
   const mock = makeChrome({
     store: monitorsStore(),
-    sendMessage: scenario({
-      FETCH_LBC: { ok: false, error: 'HTTP 403' },
-      RENEW_VIA_IFRAME: { ok: false, error: 'challenge détecté dans l’iframe', captcha: true },
-    }),
+    sendMessage: scenario(BLOCKED_IN_BACKGROUND),
+    executeScript: CAPTCHA_PAGE,
   });
   const { ctx, store } = loadBackground({ mock });
 
   await ctx.checkPage('m1');
 
   const [monitor] = store.monitors;
-  assert.equal(monitor.lastError, 'challenge détecté dans l’iframe (lecture directe : HTTP 403)');
+  assert.equal(monitor.lastError, 'Captcha leboncoin requis (lecture directe : HTTP 403)');
   assert.equal(monitor.captchaNotified, true);
 });
 
@@ -228,13 +293,11 @@ test('checkPage : rétrocompat ancien format snapshot {ids}', async () => {
   assert.deepEqual(store.snapshots.m1.seen, ['1', '2'], 'migré vers le champ seen');
 });
 
-test('checkPage : captcha → notif unique "⚠️ Leboncoincoin" + icône warning, sans onglet', async () => {
+test('checkPage : captcha → notif unique "⚠️ Leboncoincoin" + icône warning', async () => {
   const mock = makeChrome({
     store: monitorsStore({ snapshots: { m1: { ids: ['1'] } } }),
-    sendMessage: scenario({
-      FETCH_LBC: { ok: false, error: 'HTTP 403' },
-      RENEW_VIA_IFRAME: { ok: false, error: 'challenge', captcha: true },
-    }),
+    sendMessage: scenario(BLOCKED_IN_BACKGROUND),
+    executeScript: CAPTCHA_PAGE,
   });
   const { ctx, store, calls } = loadBackground({ mock });
   await ctx.checkPage('m1');
@@ -244,8 +307,6 @@ test('checkPage : captcha → notif unique "⚠️ Leboncoincoin" + icône warni
   assert.equal(store.monitors[0].captchaNotified, true);
   assert.equal(store['captcha_global_notified'], true);
   assert.equal(calls.badgeText.at(-1), '!', 'icône warning');
-  assert.equal(calls.tabsCreated.length, 0);
-  assert.equal(calls.windowsCreated.length, 0);
 });
 
 test('checkPage : erreur réseau → aucune notif MAIS icône warning', async () => {
@@ -270,14 +331,13 @@ test('checkPage : une SEULE notification captcha pour plusieurs surveillances', 
       ],
       snapshots: { m1: { ids: [] }, m2: { ids: [] } },
     },
-    sendMessage: scenario({
-      FETCH_LBC: { ok: false, error: 'HTTP 403' },
-      RENEW_VIA_IFRAME: { ok: false, error: 'challenge', captcha: true },
-    }),
+    sendMessage: scenario(BLOCKED_IN_BACKGROUND),
+    executeScript: CAPTCHA_PAGE,
   });
   const { ctx, calls } = loadBackground({ mock });
   await ctx.checkPage('m1');
   await ctx.checkPage('m2');
+  assert.equal(calls.windowsCreated.length, 1, 'le captcha confirmé pour l’une vaut pour l’autre');
   const captchaNotifs = calls.notifications.filter((n) => n.title.includes('Leboncoincoin'));
   assert.equal(captchaNotifs.length, 1, 'notification globale unique');
 });
@@ -298,6 +358,32 @@ test('checkPage : rétablissement → icône normale, flag reset, pas de notif "
   assert.equal(store['captcha_global_notified'], false);
   assert.equal(calls.badgeText.at(-1), '', 'icône normale');
   assert.ok(!calls.notifications.some((n) => /de nouveau accessible/i.test(n.message)), 'pas de notif de récupération');
+});
+
+test('la notification de captcha est retirée quand leboncoin redevient lisible', async () => {
+  let directRead = BLOCKED_IN_BACKGROUND.FETCH_LBC;
+  const mock = makeChrome({
+    store: monitorsStore({ snapshots: { m1: { seen: ['1'] } } }),
+    sendMessage: scenario({ ...BLOCKED_IN_BACKGROUND, FETCH_LBC: () => directRead }),
+    executeScript: CAPTCHA_PAGE,
+  });
+  const { ctx, calls } = loadBackground({ mock });
+
+  await ctx.checkPage('m1');
+  const [captchaNotif] = calls.notifications;
+  directRead = { ok: true, data: [{ id: '1' }] };
+  await ctx.checkPage('m1');
+
+  assert.deepEqual(calls.notificationsCleared, [captchaNotif.id]);
+});
+
+test('au démarrage du navigateur, un captcha mémorisé est à reconfirmer', async () => {
+  const mock = makeChrome({ store: {
+    monitors: [{ id: 'm1', name: 'A', url: URL1, enabled: true, frequency: 5, captchaNotified: true }],
+  } });
+  const { ctx, store } = loadBackground({ mock });
+  await ctx.recreateAlarms();
+  assert.equal(store.monitors[0].captchaNotified, false);
 });
 
 // ── updateUrl ───────────────────────────────────────────────────────────────────
