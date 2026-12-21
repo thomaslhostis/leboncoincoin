@@ -6,6 +6,9 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const LATENCY_MS = 300; // comme le vrai site : une réponse immédiate masquerait des défauts d'ordre
 
 const nextData = {
   props: { pageProps: { searchData: { ads: [
@@ -26,8 +29,8 @@ const SILENT_CHECK = {
 };
 const SERVER_ERROR = { status: 500, html: '<title>Erreur</title><p>Une erreur est survenue</p>' };
 
-/** Ce que répond le site à un onglet ; tout le reste (fetch, iframe) peut être bloqué à part. */
-const TAB_RESPONSES = {
+/** Réponses possibles, à choisir séparément pour un onglet, une iframe et un fetch. */
+const RESPONSES = {
   results: () => RESULTS,
   captcha: () => CAPTCHA,
   silentCheck: (request) => (request.headers.cookie?.includes('checked=1') ? RESULTS : SILENT_CHECK),
@@ -45,11 +48,16 @@ export async function startFakeLeboncoin() {
   const credentials = { key: readFileSync(keyFile), cert: readFileSync(certFile) };
   rmSync(certificateDir, { recursive: true });
 
-  const site = { tab: 'results', background: 'captcha' };
-  const server = createServer(credentials, (request, response) => {
-    const isTab = request.headers['sec-fetch-dest'] === 'document';
-    const { status, html } = TAB_RESPONSES[isTab ? site.tab : site.background](request);
-    response.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+  const site = { tab: 'results', iframe: 'captcha', fetch: 'captcha' };
+  const server = createServer(credentials, async (request, response) => {
+    await sleep(LATENCY_MS);
+    const client = { document: 'tab', iframe: 'iframe' }[request.headers['sec-fetch-dest']] ?? 'fetch';
+    const { status, html } = RESPONSES[site[client]](request);
+    response.writeHead(status, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Frame-Options': 'SAMEORIGIN', // l'extension doit le retirer pour lire l'iframe
+    });
     response.end(`<!DOCTYPE html>${html}`);
   });
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });

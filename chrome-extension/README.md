@@ -43,6 +43,8 @@ Reçois une notification dès qu'une nouvelle annonce apparaît sur n'importe qu
   onglet d'arrière-plan**, où la page de blocage doit rester en place une dizaine de
   secondes. Une fois confirmé, aucun onglet n'est rouvert tant qu'il n'est pas résolu
   (ou que le navigateur n'a pas redémarré).
+- Les surveillances vérifiées en même temps passent **l'une après l'autre** dans l'iframe
+  invisible : un onglet ne s'ouvre que si leboncoin la bloque vraiment.
 - La notification se retire d'elle-même quand leboncoin redevient accessible.
 - L'avertissement disparaît dès que leboncoin redevient accessible (vérification
   réussie, ou détection d'un onglet leboncoin valide).
@@ -59,8 +61,8 @@ node --test        # ou : npm test
 
 Ils couvrent l'escalade `fetch → iframe → rendu`, la confirmation du captcha dans un
 onglet, la garde réseau, la notification unique, le son limité aux nouvelles
-annonces, la logique de l'icône d'avertissement, et la reprise des vérifications
-après un captcha.
+annonces, la logique de l'icône d'avertissement, la reprise des vérifications après un
+captcha et les vérifications simultanées.
 
 La recette automatique charge la vraie extension dans Chromium, face à un faux leboncoin
 local (aucune requête ne sort de la machine). Elle demande `openssl` et le Chromium de

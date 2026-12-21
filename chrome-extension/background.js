@@ -546,7 +546,18 @@ async function fetchViaOffscreen(url) {
   throw lastError ?? new Error('fetch offscreen échoué');
 }
 
-async function renewViaIframeAndFetch(url) {
+// File d'attente : la règle qui autorise l'iframe est commune à toutes les vérifications.
+// Lancées ensemble, la première terminée la retirerait pendant que les autres chargent ;
+// leur iframe serait refusée et chacune ouvrirait un onglet pour rien.
+let renewalQueue = Promise.resolve();
+
+function renewViaIframeAndFetch(url) {
+  const renewal = renewalQueue.then(() => runIframeRenewal(url));
+  renewalQueue = renewal.catch(() => {}); // l'échec ne concerne que l'appelant
+  return renewal;
+}
+
+async function runIframeRenewal(url) {
   await enableIframeHeaderStripping();
   try {
     await ensureOffscreenDocument();

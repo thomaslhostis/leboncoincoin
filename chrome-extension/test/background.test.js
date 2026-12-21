@@ -151,6 +151,28 @@ test('fetchLeboncoinAds : iframe renouvelle le cookie → succès sans onglet', 
   assert.equal(calls.tabsCreated.length, 0);
 });
 
+test('une vérification qui se termine ne prive pas les autres de la lecture dans l’iframe', async () => {
+  let framingAllowed = false;
+  const mock = makeChrome({
+    store: monitorsStore(),
+    updateSessionRules: async ({ addRules = [] }) => { framingAllowed = addRules.length > 0; },
+    sendMessage: scenario({
+      FETCH_LBC: { ok: false, error: 'HTTP 403' },
+      RENEW_VIA_IFRAME: async ({ url }) => {
+        await delay(url === URL1 ? 1 : 20); // la seconde charge encore quand la première a fini
+        return framingAllowed ? { ok: true, data: [{ id: url }] } : { ok: false, error: 'iframe refusée' };
+      },
+    }),
+  });
+  const { ctx, calls } = loadBackground({ mock });
+
+  const ads = await Promise.all([URL1, `${URL1}+velo`].map((url) => ctx.fetchLeboncoinAds(url)));
+
+  assert.deepEqual(ads, [[{ id: URL1 }], [{ id: `${URL1}+velo` }]]);
+  assert.equal(calls.tabsCreated.length, 0);
+  assert.equal(framingAllowed, false, 'protection anti-iframe rétablie à la fin');
+});
+
 test('fetchLeboncoinAds : filet onglet (fenêtre existante) + captcha détecté au rendu', async () => {
   const mock = makeChrome({
     windows: [{ id: 1, focused: true, state: 'normal' }],

@@ -90,7 +90,7 @@ function makeChrome(opts = {}) {
         return opts.executeScript ? opts.executeScript(o) : [{ result: null }];
       },
     },
-    declarativeNetRequest: { updateSessionRules: async () => {} },
+    declarativeNetRequest: { updateSessionRules: opts.updateSessionRules || (async () => {}) },
     offscreen: { createDocument: async () => {}, closeDocument: async () => {} },
   };
   return { chrome, store, calls };

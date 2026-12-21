@@ -8,8 +8,9 @@ import { startFakeLeboncoin } from './fake-leboncoin.mjs';
 
 const SEARCH_URL = 'https://www.leboncoin.fr/recherche?text=hellfest';
 const MONITOR = { id: 'm1', name: 'Hellfest', url: SEARCH_URL, enabled: true, frequency: 5 };
+const OTHER_MONITOR = { ...MONITOR, id: 'm2', name: 'Vélo', url: 'https://www.leboncoin.fr/recherche?text=velo' };
 
-async function startExtension(t, responses) {
+async function startExtension(t, responses, monitors = [MONITOR]) {
   const leboncoin = await startFakeLeboncoin();
   t.after(leboncoin.close);
   Object.assign(leboncoin.site, responses);
@@ -26,7 +27,7 @@ async function startExtension(t, responses) {
       return createNotification(id, options);
     };
     chrome.tabs.onCreated.addListener(() => { openedTabs += 1; });
-    chrome.storage.local.set({ monitors: [${JSON.stringify(MONITOR)}], snapshots: { m1: { seen: ['1'] } } });
+    chrome.storage.local.set({ monitors: ${JSON.stringify(monitors)}, snapshots: { m1: { seen: ['1'] }, m2: { seen: ['1'] } } });
   }`);
 
   return {
@@ -43,7 +44,7 @@ async function startExtension(t, responses) {
 
 describe('captcha', { concurrency: true, timeout: 60_000 }, () => {
   test('leboncoin bloque l’iframe invisible mais s’affiche dans un onglet : aucune notification de captcha', async (t) => {
-    const extension = await startExtension(t, { background: 'captcha', tab: 'results' });
+    const extension = await startExtension(t, { tab: 'results' });
 
     await extension.check();
 
@@ -54,8 +55,18 @@ describe('captcha', { concurrency: true, timeout: 60_000 }, () => {
     await waitUntil(async () => (await extension.leboncoinTabs()) === 0, { label: 'fermeture de l’onglet' });
   });
 
+  test('des surveillances vérifiées en même temps se lisent dans l’iframe invisible, sans ouvrir d’onglet', async (t) => {
+    const extension = await startExtension(t, { iframe: 'results' }, [MONITOR, OTHER_MONITOR]);
+
+    await extension.evaluate("Promise.all([checkPage('m1'), checkPage('m2')]).then(() => true)");
+
+    assert.equal(await extension.openedTabs(), 0);
+    const { monitors } = await extension.evaluate("chrome.storage.local.get('monitors')");
+    assert.deepEqual(monitors.map((monitor) => monitor.lastError), [null, null]);
+  });
+
   test('la vérification silencieuse se termine toute seule : aucune notification de captcha', async (t) => {
-    const extension = await startExtension(t, { background: 'captcha', tab: 'silentCheck' });
+    const extension = await startExtension(t, { tab: 'silentCheck' });
 
     await extension.check();
 
@@ -64,7 +75,7 @@ describe('captcha', { concurrency: true, timeout: 60_000 }, () => {
   });
 
   test('une page d’erreur de leboncoin n’est pas un captcha', async (t) => {
-    const extension = await startExtension(t, { background: 'serverError', tab: 'serverError' });
+    const extension = await startExtension(t, { fetch: 'serverError', iframe: 'serverError', tab: 'serverError' });
 
     await extension.check();
 
@@ -75,7 +86,7 @@ describe('captcha', { concurrency: true, timeout: 60_000 }, () => {
   });
 
   test('un vrai captcha est notifié une fois, sans rouvrir d’onglet, et l’alerte s’efface après résolution', async (t) => {
-    const extension = await startExtension(t, { background: 'captcha', tab: 'captcha' });
+    const extension = await startExtension(t, { tab: 'captcha' });
 
     await extension.check();
     await extension.check();
